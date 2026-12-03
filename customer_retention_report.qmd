@@ -1,0 +1,283 @@
+---
+title: "Customer Retention and Marketing Investment"
+subtitle: "A proposed allocation of the $1 million marketing budget"
+author: "Kelvin Huynh"
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    embed-resources: true
+execute:
+  echo: false
+  message: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+source("customer_retention_analysis.R", local = knitr::knit_global())
+
+campaign_plan <- tibble(
+  cluster = c("1", "2", "3"),
+  segment = c("Frequent high spenders", "Inactive light shoppers",
+              "Active mid-spend shoppers"),
+  action = c("Early access and loyalty perks", "Low-cost win-back messages",
+             "Personalized product recommendations"),
+  allocation = c(250000, 50000, 700000),
+  rationale = c(
+    "Protect the highest-spending customer relationships.",
+    "Test whether inexpensive outreach brings shoppers back.",
+    "Test cross-selling in the largest segment."
+  )
+)
+
+budget <- segment_budget_inputs |>
+  mutate(cluster = as.character(cluster)) |>
+  left_join(campaign_plan, by = "cluster", relationship = "one-to-one") |>
+  arrange(desc(allocation))
+
+stopifnot(
+  !anyNA(budget$allocation),
+  sum(budget$allocation) == 1000000,
+  sum(budget$households) == nrow(households)
+)
+
+dollars <- function(x, digits = 0) {
+  paste0("$", formatC(x, format = "f", digits = digits, big.mark = ","))
+}
+
+budget_display <- budget |>
+  transmute(
+    Segment = segment,
+    Households = formatC(households, format = "d", big.mark = ","),
+    `Predicted return` = sprintf("%.1f%%", predicted_return_pct),
+    `Median Jan–Sep sales` = dollars(median_sales, digits = 2),
+    Campaign = action,
+    Allocation = dollars(allocation),
+    `Budget share` = sprintf("%.0f%%", 100 * allocation / sum(allocation)),
+    Rationale = rationale
+  ) |>
+  add_row(
+    Segment = "**Total**",
+    Households = formatC(sum(budget$households), format = "d", big.mark = ","),
+    `Predicted return` = "",
+    `Median Jan–Sep sales` = "",
+    Campaign = "",
+    Allocation = "**$1,000,000**",
+    `Budget share` = "**100%**",
+    Rationale = ""
+  )
+```
+
+## Executive summary
+
+I recommend putting **$700,000 toward cross-selling, $250,000 toward loyalty perks, and $50,000 toward win-back outreach**. I would start with a small test in each segment and release more of the budget when the results show additional profit after campaign costs.
+
+```{r}
+#| label: tbl-decision
+#| tbl-cap: "Recommended budget at a glance"
+
+budget_display |>
+  select(Segment, Households, Campaign, Allocation) |>
+  knitr::kable()
+```
+
+### Why this split
+
+- **Active mid-spend shoppers** are the largest segment, with 1,608 households. Their predicted return rate is 95.7%, so I would focus on increasing what they spend through personalized product recommendations.
+- **Frequent high spenders** had the highest median sales at $2,908 and the highest predicted return rate at 99.5%. I would test early access and loyalty perks to see whether they increase spending while limiting the cost of incentives.
+- **Inactive light shoppers** had a predicted return rate of 65.4% and median sales of $84.30. I would begin with a low-cost message and expand only if the additional purchases cover the cost.
+
+### How I would decide whether to expand
+
+Within each segment, I would randomly assign eligible households to receive the campaign or continue receiving usual marketing. I would measure profit per assigned household over the same follow-up period in both groups, accounting for campaign and incentive costs. I would also track additional sales per assigned household for cross-selling and loyalty, and additional returning households for win-back.
+
+The model estimates who is likely to return. The campaign tests will show whether the spending generates additional profit. Before committing the full allocation, I would confirm how many households the company can reach, what each campaign will cost, and how much margin additional sales would generate.
+
+For example, if a cross-selling pilot costs $5,000 and the gross margin on additional sales is 25%, it needs $20,000 in additional sales to break even. I would compare that threshold with the additional sales measured against the control group. These figures are illustrative.
+
+## Supporting analysis
+
+### Full marketing allocation
+
+```{r}
+#| label: tbl-marketing-budget
+#| tbl-cap: "Proposed marketing allocation with segment evidence"
+
+knitr::kable(budget_display)
+```
+
+Median sales cover January through September 2017. Predicted return is the mean PCA logistic model score for all households in each segment, including households used to train the model. The allocation amounts are proposed budget caps.
+
+### Data and household features
+
+I used the full transaction history from the `completejourney` package. The analysis includes one row per household that purchased at least once from January through September 2017. A household counted as returning if it purchased at least once from October through December 2017. In total, **2,304 of 2,446 households returned (94.2%)**.
+
+| Feature | Calculation |
+|---|---|
+| Recency | Days since the last purchase as of September 30 |
+| Frequency | Number of distinct shopping baskets |
+| Monetary | Total sales received by the retailer |
+| Average basket | Total sales divided by distinct shopping baskets |
+| Product diversity | Number of distinct products purchased |
+| Department count | Number of distinct known departments purchased from |
+
+I counted distinct baskets because a single trip can appear on multiple receipt lines. I joined the product data to identify departments and added demographics to the household table. The PCA and logistic models use the six purchase features above.
+
+### Principal component analysis
+
+I centered and scaled the six purchase features before PCA because days, dollars, and counts use different units. I retained three components because they were the smallest set to exceed the 80% variance threshold. Together they explained **90.4%** of the variance.
+
+```{r}
+#| label: tbl-pca-loadings
+#| tbl-cap: "Loadings for the three retained principal components"
+
+pca_fit$rotation[, 1:3, drop = FALSE] |>
+  as.data.frame() |>
+  tibble::rownames_to_column("Feature") |>
+  knitr::kable(digits = 3)
+```
+
+- **PC1 (58.4%) reflects overall engagement.** Lower scores generally correspond to higher sales, more trips, and purchases across more products and departments.
+- **PC2 (18.5%) contrasts basket size and trip frequency.** Average basket spending has the strongest loading (−0.856), and frequency loads in the opposite direction (+0.432).
+- **PC3 (13.6%) primarily reflects recency.** Recency has the strongest loading (−0.873). Higher scores generally correspond to more recent purchases.
+
+### Cluster selection and customer profiles
+
+I compared two through six clusters using k-means on the first three PCA scores. Three clusters had the highest average silhouette score (0.418), with two clusters close behind (0.408). I chose three because the household profiles supported three different campaigns. A second random seed reproduced the same household assignments after relabeling the clusters.
+
+```{r}
+#| label: tbl-cluster-diagnostics
+#| tbl-cap: "Clustering diagnostics by number of groups"
+
+cluster_diagnostics |>
+  knitr::kable(
+    digits = 3,
+    col.names = c("Clusters", "Within-cluster sum of squares",
+                  "Mean silhouette", "Smallest cluster")
+  )
+```
+
+```{r}
+#| label: fig-cluster-elbow
+#| fig-cap: "Within-cluster variation for two through six clusters."
+#| fig-height: 3.5
+
+ggplot(cluster_diagnostics, aes(x = k, y = within_ss)) +
+  geom_line(color = "#356785", linewidth = 0.8) +
+  geom_point(color = "#356785", size = 2.5) +
+  scale_x_continuous(breaks = 2:6) +
+  labs(
+    x = "Number of clusters",
+    y = "Within-cluster sum of squares"
+  ) +
+  theme_minimal()
+```
+
+Within-cluster variation decreased as I added more clusters, with smaller gains after four clusters. I chose three because it had the highest average silhouette score (0.418) and produced three groups with different campaign options.
+
+```{r}
+#| label: tbl-segment-profiles
+#| tbl-cap: "Segment profiles. Recency, trips, and sales are medians."
+
+segment_profile |>
+  mutate(cluster = as.character(cluster)) |>
+  left_join(campaign_plan, by = "cluster") |>
+  transmute(
+    Cluster = cluster,
+    Segment = segment,
+    Households = customers,
+    Share = sprintf("%.1f%%", pct_customers),
+    `Days since purchase` = recency_days,
+    Trips = shopping_trips,
+    `Sales ($)` = sales_dollars,
+    `Observed return` = sprintf("%.1f%%", return_pct),
+    `Mean PC1` = mean_PC1,
+    `Mean PC3` = mean_PC3
+  ) |>
+  knitr::kable(digits = 2)
+```
+
+Frequent high spenders had the lowest mean PC1 score, consistent with their higher sales and frequent trips. Inactive light shoppers had the lowest mean PC3 score and a median of 111 days since their last purchase. Active mid-spend shoppers had shopped recently and had median sales of $639, between the other two segments.
+
+### Return prediction and model performance
+
+I split the data into **1,834 training households** and **612 test households**, keeping the mix of returners and non-returners similar in both sets. The baseline logistic model used the six original purchase features. The second model used three PCA scores. I fitted the predictive PCA on the training households, then applied the same transformation to the test households.
+
+```{r}
+#| label: tbl-model-metrics
+#| tbl-cap: "Held-out model performance. Classification metrics use a 0.50 return cutoff."
+
+model_metrics |>
+  mutate(model = if_else(model == "pca_prob", "PCA logistic",
+                         "Baseline logistic")) |>
+  knitr::kable(
+    digits = 4,
+    col.names = c("Model", "Accuracy", "Sensitivity", "Specificity",
+                  "Precision", "ROC-AUC", "Brier score")
+  )
+```
+
+The PCA model performed slightly better on ROC-AUC (0.906 versus 0.902) and Brier score (0.0452 versus 0.0458). Both models had 94.0% accuracy. Predicting that every test household would return would achieve about 94.1% accuracy because return was so common. At a cutoff of 0.50, the PCA model identified just **3 of 36 non-returners**. If individual scores were used to trigger outreach, I would choose a cutoff on validation data using campaign costs and expected benefits, then check it on separate held-out data.
+
+```{r}
+#| label: tbl-confusion-matrix
+#| tbl-cap: "PCA model confusion matrix at the 0.50 cutoff"
+
+with(
+  test_results,
+  table(
+    Actual = factor(retained, levels = 0:1,
+                    labels = c("Did not return", "Returned")),
+    Predicted = factor(as.integer(pca_prob >= 0.50), levels = 0:1,
+                       labels = c("Did not return", "Returned"))
+  )
+) |>
+  knitr::kable()
+```
+
+```{r}
+#| label: fig-calibration
+#| fig-cap: "Predicted and observed return rates across five probability groups."
+
+calibration |>
+  mutate(model = if_else(model == "pca_prob", "PCA logistic",
+                         "Baseline logistic")) |>
+  ggplot(aes(predicted_rate, observed_rate, color = model, shape = model)) +
+  geom_abline(linetype = "dashed", color = "grey55") +
+  geom_point(size = 3) +
+  coord_equal() +
+  scale_x_continuous(labels = scales::label_percent()) +
+  scale_y_continuous(labels = scales::label_percent()) +
+  labs(x = "Mean predicted return rate", y = "Observed return rate",
+       color = NULL, shape = NULL) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+Both models overestimated return in their lowest-scoring groups. For the PCA model, the lowest group averaged **82.4% predicted return**, while **76.4% actually returned**.
+
+```{r}
+#| label: tbl-segment-model-check
+#| tbl-cap: "PCA model performance by segment on test households"
+
+segment_model_check |>
+  mutate(cluster = as.character(cluster)) |>
+  left_join(campaign_plan, by = "cluster") |>
+  transmute(
+    Segment = segment,
+    `Test households` = test_households,
+    `Actual non-returners` = actual_nonreturners,
+    `Non-returners detected` = nonreturners_detected,
+    `Predicted return` = sprintf("%.1f%%", predicted_return_pct),
+    `Observed return` = sprintf("%.1f%%", observed_return_pct),
+    `Brier score` = brier_score
+  ) |>
+  knitr::kable(digits = 4)
+```
+
+The model detected 3 of 16 non-returners among inactive light shoppers and 0 of 20 among active mid-spend shoppers. Every frequent high spender in the test group returned, so there were no non-returners in that group to assess. This comparison uses held-out predictions grouped by segments formed from all households' January–September purchase features.
+
+### Multicollinearity
+
+The baseline model's highest variance inflation factors were for product diversity (6.75) and monetary value (6.03). This overlap makes their individual regression coefficients harder to interpret. All three PCA scores had a VIF of 1 on the training data. I used the PCA model for the budget table because it reduced predictor overlap and performed slightly better on the held-out probability metrics.
